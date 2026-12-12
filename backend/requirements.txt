@@ -2,7 +2,7 @@ fastapi
 uvicorn[standard]
 python-multipart
 google-genai
-qdrant-client
+pinecone
 langfuse>=2.50.0,<3.0.0
 pymupdf
 pydantic-settings
