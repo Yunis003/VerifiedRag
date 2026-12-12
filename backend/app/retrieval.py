@@ -1,5 +1,6 @@
 import json
 from collections.abc import Generator
+from pathlib import Path
 
 from google import genai
 from google.genai import types
@@ -17,11 +18,20 @@ langfuse_client = Langfuse(
     host=settings.LANGFUSE_HOST,
 )
 
-SYSTEM_INSTRUCTION = """Sən sənədlər əsasında cavab verən dəqiq AI köməkçisən.
-Qaydalar:
-1. Yalnız sənə təqdim olunan KONTEKST məlumatlarına əsaslanaraq cavab ver.
-2. Əgər sualın cavabı kontekstdə yoxdursa, məlumat uydurma — açıq şəkildə "Yüklənmiş sənədlərdə bu barədə məlumat tapılmadı" yaz.
-3. Cavabın daxilində məlumatı götürdüyün fayl adını və səhifə nömrəsini mötərizədə qeyd et (məsələn: [muqavile.pdf, səh. 3])."""
+PROMPT_PATH = Path(__file__).parent / "prompts" / "rag_system.md"
+FALLBACK_SYSTEM_PROMPT = PROMPT_PATH.read_text(encoding="utf-8")
+
+
+def _get_system_prompt() -> str:
+    try:
+        prompt_obj = langfuse_client.get_prompt(
+            "verified-rag-qa",
+            label="production",
+            fallback=FALLBACK_SYSTEM_PROMPT,
+        )
+        return prompt_obj.compile()
+    except Exception:
+        return FALLBACK_SYSTEM_PROMPT
 
 
 @observe(name="pinecone_vector_search")
@@ -57,7 +67,7 @@ def stream_rag_response(question: str) -> Generator[str, None, None]:
         trace_id = langfuse_context.get_current_trace_id()
 
         if not chunks:
-            fallback = "Yüklənmiş sənədlərdə bu suala uyğun məlumat tapılmadı."
+            fallback = "No relevant information was found in the uploaded documents for this question."
             yield f"data: {json.dumps({'type': 'token', 'content': fallback}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'metadata', 'trace_id': trace_id, 'citations': []}, ensure_ascii=False)}\n\n"
             return
@@ -70,7 +80,7 @@ def stream_rag_response(question: str) -> Generator[str, None, None]:
             fname = item["file_name"]
             page = int(item["page_number"])
             text = item["text"]
-            context_blocks.append(f"[Mənbə: {fname}, Səhifə: {page}]\n{text}")
+            context_blocks.append(f"[Source: {fname}, Page: {page}]\n{text}")
 
             if (fname, page) not in seen_sources:
                 seen_sources.add((fname, page))
@@ -82,13 +92,14 @@ def stream_rag_response(question: str) -> Generator[str, None, None]:
                     }
                 )
 
-        prompt = f"KONTEKST:\n{'\n\n---\n\n'.join(context_blocks)}\n\nSUAL: {question}"
+        joined_context = "\n\n---\n\n".join(context_blocks)
+        prompt = f"<context>\n{joined_context}\n</context>\n\n<question>\n{question}\n</question>"
 
         response_stream = ai_client.models.generate_content_stream(
             model=settings.LLM_MODEL,
             contents=prompt,
             config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
+                system_instruction=_get_system_prompt(),
                 temperature=0.2,
             ),
         )

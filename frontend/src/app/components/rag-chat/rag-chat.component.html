@@ -1,0 +1,142 @@
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <h1 nxHeadline="subsection-medium" class="brand-title">VerifiedRAG</h1>
+      <nx-badge type="active">RAG</nx-badge>
+    </div>
+    <p nxCopytext="small" class="subtitle">Document-grounded AI assistant with source citations</p>
+
+    <input
+      #fileInput
+      type="file"
+      accept="application/pdf"
+      (change)="onFileSelected($event)"
+      [disabled]="isUploading()"
+      hidden
+    />
+
+    <button
+      nxButton="primary"
+      type="button"
+      class="full-width"
+      [disabled]="isUploading()"
+      (click)="fileInput.click()"
+    >
+      @if (isUploading()) {
+        <nx-spinner nxSize="small"></nx-spinner>
+        <span>Indexing...</span>
+      } @else {
+        <span>Upload PDF Document</span>
+      }
+    </button>
+
+    @if (uploadNotice()) {
+      <nx-message [context]="uploadIsError() ? 'error' : 'success'">
+        {{ uploadNotice() }}
+      </nx-message>
+    }
+
+    <div class="doc-section">
+      <h2 nxHeadline="subsection-xsmall" class="section-title">Uploaded Documents</h2>
+      @for (doc of uploadedDocs(); track doc) {
+        <div class="doc-item">{{ doc }}</div>
+      } @empty {
+        <p nxCopytext="small" class="empty-text">No documents uploaded yet</p>
+      }
+    </div>
+  </aside>
+
+  <main class="chat-area">
+    <div class="messages">
+      @for (msg of messages(); track msg.id) {
+        <div class="msg-row" [class.user]="msg.role === 'user'">
+          <nx-card class="msg-card" [class.user-card]="msg.role === 'user'">
+            <div class="msg-content">
+              @if (msg.isStreaming && !msg.content) {
+                <div class="loading-row">
+                  <nx-spinner nxSize="small"></nx-spinner>
+                  <span nxCopytext="normal">Generating response...</span>
+                </div>
+              } @else {
+                <p nxCopytext="normal" class="text-body">{{ msg.content }}</p>
+              }
+            </div>
+
+            @if (msg.error) {
+              <nx-message context="error" class="msg-error">
+                {{ msg.error }}
+              </nx-message>
+            }
+
+            @if (msg.citations && msg.citations.length > 0) {
+              <div class="citations">
+                <span class="cit-label">Sources</span>
+                <nx-accordion>
+                  @for (cit of msg.citations; track $index) {
+                    <nx-expansion-panel>
+                      <nx-expansion-panel-header>
+                        <nx-expansion-panel-title>
+                          {{ cit.file_name }} — p. {{ cit.page_number }}
+                        </nx-expansion-panel-title>
+                      </nx-expansion-panel-header>
+                      <p nxCopytext="small" class="snippet-text">{{ cit.snippet }}</p>
+                    </nx-expansion-panel>
+                  }
+                </nx-accordion>
+              </div>
+            }
+
+            @if (msg.role === 'assistant' && !msg.isStreaming && msg.traceId) {
+              <div class="feedback-bar">
+                <button
+                  nxButton="secondary small"
+                  type="button"
+                  [class.selected-btn]="msg.feedback === 'up'"
+                  [disabled]="!!msg.feedback"
+                  (click)="rateMessage(msg, true)"
+                >
+                  Accurate
+                </button>
+                <button
+                  nxButton="secondary small"
+                  type="button"
+                  [class.selected-btn]="msg.feedback === 'down'"
+                  [disabled]="!!msg.feedback"
+                  (click)="rateMessage(msg, false)"
+                >
+                  Inaccurate
+                </button>
+              </div>
+            }
+          </nx-card>
+        </div>
+      } @empty {
+        <div class="welcome">
+          <h2 nxHeadline="subsection-medium">Chat with your documents</h2>
+          <p nxCopytext="normal">Upload a PDF from the sidebar or ask a question about your indexed documents.</p>
+        </div>
+      }
+    </div>
+
+    <form class="input-bar" (ngSubmit)="sendQuestion()">
+      <nx-formfield nxLabel="Ask a question about your documents" class="question-field">
+        <input
+          nxInput
+          type="text"
+          [(ngModel)]="questionInput"
+          name="question"
+          [disabled]="isStreaming()"
+          autocomplete="off"
+        />
+      </nx-formfield>
+      <button
+        nxButton="primary"
+        type="submit"
+        class="send-btn"
+        [disabled]="isStreaming() || !questionInput.trim()"
+      >
+        {{ isStreaming() ? 'Wait...' : 'Send' }}
+      </button>
+    </form>
+  </main>
+</div>

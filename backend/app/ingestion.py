@@ -1,8 +1,10 @@
 import hashlib
+import re
 import time
 import uuid
 
-import fitz  # PyMuPDF
+import fitz
+import numpy as np
 from google import genai
 from google.genai import types
 from langfuse.decorators import observe
@@ -27,16 +29,67 @@ def _get_index():
     return pc.Index(settings.PINECONE_INDEX_NAME)
 
 
-def _chunk_text(text: str, chunk_size: int = 400, overlap: int = 50) -> list[str]:
-    words = text.split()
-    if not words:
-        return []
+def _split_sentences(text: str) -> list[str]:
+    raw = re.split(r"(?<=[.!?])\s+", text.strip())
+    return [s.strip() for s in raw if len(s.strip()) > 10]
+
+
+def _semantic_chunk_text(
+    text: str,
+    breakpoint_percentile: float = 90.0,
+    max_words_per_chunk: int = 350,
+) -> list[str]:
+    sentences = _split_sentences(text)
+    if len(sentences) <= 3:
+        return [" ".join(sentences)] if sentences else []
+
+    windows: list[str] = []
+    for i in range(len(sentences)):
+        start = max(0, i - 1)
+        end = min(len(sentences), i + 2)
+        windows.append(" ".join(sentences[start:end]))
+
+    all_embeddings: list[list[float]] = []
+    for start in range(0, len(windows), 20):
+        batch = windows[start : start + 20]
+        res = ai_client.models.embed_content(
+            model=settings.EMBEDDING_MODEL,
+            contents=batch,
+            config=types.EmbedContentConfig(
+                output_dimensionality=settings.EMBEDDING_DIM
+            ),
+        )
+        all_embeddings.extend([e.values for e in res.embeddings])
+
+    emb_matrix = np.array(all_embeddings, dtype=np.float32)
+    norms = np.linalg.norm(emb_matrix, axis=1, keepdims=True)
+    normed = emb_matrix / np.clip(norms, 1e-10, None)
+
+    cosine_similarities = np.sum(normed[:-1] * normed[1:], axis=1)
+    distances = 1.0 - cosine_similarities
+    threshold = float(np.percentile(distances, breakpoint_percentile))
+
     chunks: list[str] = []
-    step = max(1, chunk_size - overlap)
-    for i in range(0, len(words), step):
-        chunk = " ".join(words[i : i + chunk_size])
-        if chunk.strip():
-            chunks.append(chunk)
+    current_group: list[str] = [sentences[0]]
+    current_word_count = len(sentences[0].split())
+
+    for i, dist in enumerate(distances):
+        next_sentence = sentences[i + 1]
+        next_words = len(next_sentence.split())
+
+        if (dist >= threshold and current_word_count >= 60) or (
+            current_word_count + next_words > max_words_per_chunk
+        ):
+            chunks.append(" ".join(current_group))
+            current_group = [next_sentence]
+            current_word_count = next_words
+        else:
+            current_group.append(next_sentence)
+            current_word_count += next_words
+
+    if current_group:
+        chunks.append(" ".join(current_group))
+
     return chunks
 
 
@@ -44,7 +97,6 @@ def _chunk_text(text: str, chunk_size: int = 400, overlap: int = 50) -> list[str
 def ingest_pdf(file_bytes: bytes, file_name: str) -> dict:
     index = _get_index()
 
-    # 1. SHA-256 hash ilə dublikat sənədi yoxla
     file_hash = hashlib.sha256(file_bytes).hexdigest()
     existing = index.query(
         vector=[0.001] * settings.EMBEDDING_DIM,
@@ -54,19 +106,18 @@ def ingest_pdf(file_bytes: bytes, file_name: str) -> dict:
     if existing.get("matches"):
         return {
             "status": "skipped",
-            "reason": "Bu sənəd artıq bazaya yüklənib.",
+            "reason": "This document has already been indexed.",
             "chunks_added": 0,
         }
 
-    # 2. PDF-i səhifə-səhifə oxu və parçala
     doc = fitz.open(stream=file_bytes, filetype="pdf")
     if len(doc) > settings.MAX_PDF_PAGES:
-        raise ValueError(f"PDF maksimum {settings.MAX_PDF_PAGES} səhifə ola bilər.")
+        raise ValueError(f"PDF cannot exceed {settings.MAX_PDF_PAGES} pages.")
 
     records: list[dict] = []
     for page_num, page in enumerate(doc, start=1):
         page_text = page.get_text("text")
-        for chunk in _chunk_text(page_text):
+        for chunk in _semantic_chunk_text(page_text):
             records.append(
                 {
                     "text": chunk,
@@ -79,11 +130,10 @@ def ingest_pdf(file_bytes: bytes, file_name: str) -> dict:
     if not records:
         return {
             "status": "error",
-            "reason": "PDF-dən oxuna bilən mətn tapılmadı (skan olunmuş şəkil ola bilər).",
+            "reason": "No readable text found in PDF.",
             "chunks_added": 0,
         }
 
-    # 3. Parçaları 20-lik qruplarla Gemini Embedding API-yə göndər
     vectors: list[dict] = []
     batch_size = 20
     for start in range(0, len(records), batch_size):
@@ -106,6 +156,5 @@ def ingest_pdf(file_bytes: bytes, file_name: str) -> dict:
                 }
             )
 
-    # 4. Vektorları Pinecone-a yaz
     index.upsert(vectors=vectors)
     return {"status": "indexed", "chunks_added": len(vectors)}

@@ -16,7 +16,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024
 
 
 class AskRequest(BaseModel):
@@ -37,20 +37,18 @@ def health_check() -> dict:
 @app.post("/api/upload")
 async def upload_document(file: UploadFile = File(...)) -> dict:
     if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Yalnız PDF faylları qəbul olunur.")
+        raise HTTPException(status_code=400, detail="Only PDF files are accepted.")
 
     file_bytes = await file.read()
     if len(file_bytes) > MAX_FILE_SIZE_BYTES:
-        raise HTTPException(
-            status_code=400, detail="Fayl ölçüsü maksimum 10 MB ola bilər."
-        )
+        raise HTTPException(status_code=400, detail="File size cannot exceed 10 MB.")
 
     try:
         return ingest_pdf(file_bytes=file_bytes, file_name=file.filename)
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
     except Exception as err:
-        raise HTTPException(status_code=500, detail=f"Emal xətası: {err}") from err
+        raise HTTPException(status_code=500, detail=f"Processing error: {err}") from err
 
 
 @app.post("/api/ask/stream")
